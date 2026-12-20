@@ -1,6 +1,6 @@
-# AI Plugins
+# Agent Plugins
 
-Personal OpenCode plugins and related AI tooling.
+Personal plugins for AI coding agents. OpenCode plugins live under `opencode/`.
 
 ## OpenCode: Dynamic session titles
 
