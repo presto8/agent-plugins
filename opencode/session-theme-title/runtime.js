@@ -1,0 +1,142 @@
+import { parseTitleResponse, recentUserMessages, shouldCheckTitle } from "./logic.js";
+
+const EVENT_TYPES = [
+  "session.created",
+  "session.deleted",
+  "session.execution.succeeded",
+  "session.renamed",
+];
+
+function valueOf(result) {
+  return result?.data ?? result;
+}
+
+function modelRef(model) {
+  if (typeof model?.providerID !== "string" || typeof model?.id !== "string") return undefined;
+  return { providerID: model.providerID, id: model.id, ...(model.variant ? { variant: model.variant } : {}) };
+}
+
+function titlePrompt(title, messages) {
+  return [
+    "Update this OpenCode session title only if the conversation's main theme has materially changed.",
+    "Ignore brief tangents. Return exactly KEEP, or one concise title of at most 64 characters. Do not explain.",
+    `Current title: ${JSON.stringify(title ?? "")}`,
+    "Recent user messages (oldest first):",
+    JSON.stringify(messages),
+  ].join("\n");
+}
+
+export function startSessionTitlePlugin(ctx, options = {}) {
+  const states = new Map();
+  const controller = new AbortController();
+  const warn = typeof options.warn === "function" ? options.warn : () => {};
+
+  async function checkTheme(sessionID, state) {
+    if (state.checking || state.manual || controller.signal.aborted) return;
+    state.checking = true;
+    try {
+      const session = valueOf(await ctx.session.get({ sessionID }));
+      if (!session || session.parentID || state.manual) return;
+
+      if (state.initialTitleSeen && session.title !== state.title) {
+        state.manual = true;
+        return;
+      }
+      if (!state.initialTitleSeen) {
+        state.title = session.title;
+        state.initialTitleSeen = true;
+      }
+
+      const context = valueOf(await ctx.session.context({ sessionID }));
+      const messages = recentUserMessages(context);
+      if (messages.length === 0 || state.manual) return;
+
+      const selectedModel = modelRef(session.model) ?? modelRef(valueOf(await ctx.model.default()));
+      if (!selectedModel) return;
+
+      const generated = valueOf(await ctx.experimental.generate.text({
+        model: selectedModel,
+        prompt: titlePrompt(state.title, messages),
+      }));
+      const title = parseTitleResponse(generated?.text, state.title);
+      if (!title || state.manual || controller.signal.aborted) return;
+
+      // Do not overwrite a title changed while the background request was running.
+      const latest = valueOf(await ctx.session.get({ sessionID }));
+      if (!latest || latest.title !== state.title || state.manual) {
+        if (latest?.title !== state.title) state.manual = true;
+        return;
+      }
+
+      state.pendingTitle = title;
+      await ctx.session.update({ sessionID, title });
+      state.title = title;
+      state.pendingTitle = undefined;
+    } catch {
+      state.pendingTitle = undefined;
+      // A failed auxiliary title request must never affect the conversation.
+      warn("Session theme title check failed; keeping the current title.");
+    } finally {
+      state.checking = false;
+    }
+  }
+
+  const subscription = ctx.event.subscribe({ types: EVENT_TYPES, signal: controller.signal });
+  void (async () => {
+    try {
+      for await (const event of subscription) {
+        const data = event?.data;
+        const sessionID = data?.sessionID;
+        if (typeof sessionID !== "string") continue;
+
+        if (event.type === "session.created") {
+          // Deliberately limit this feature to sessions created while enabled;
+          // titles of sessions that predate the plugin may already be manual.
+          if (!data.parentID) {
+            states.set(sessionID, {
+              turns: 0,
+              title: data.title,
+              initialTitleSeen: false,
+              pendingTitle: undefined,
+              manual: false,
+              checking: false,
+            });
+          }
+          continue;
+        }
+
+        if (event.type === "session.deleted") {
+          states.delete(sessionID);
+          continue;
+        }
+
+        const state = states.get(sessionID);
+        if (!state) continue;
+
+        if (event.type === "session.renamed") {
+          if (state.pendingTitle === data.title) {
+            state.title = data.title;
+            state.pendingTitle = undefined;
+          } else if (!state.initialTitleSeen) {
+            // The first title after creation is OpenCode's built-in title.
+            state.title = data.title;
+            state.initialTitleSeen = true;
+          } else if (data.title !== state.title) {
+            state.title = data.title;
+            state.manual = true;
+          }
+          continue;
+        }
+
+        if (event.type === "session.execution.succeeded") {
+          state.turns += 1;
+          if (shouldCheckTitle(state.turns)) void checkTheme(sessionID, state);
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) warn("Session theme title event listener stopped unexpectedly.");
+    }
+  })();
+
+  return () => controller.abort();
+}
