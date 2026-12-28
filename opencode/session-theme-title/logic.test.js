@@ -47,3 +47,8 @@ test("rejects multiline output and unchanged titles", () => {
   assert.equal(parseTitleResponse("Title\nExplanation", "Old"), null);
   assert.equal(parseTitleResponse(" Old ", "Old"), null);
 });
+
+test("ignores leading and trailing newlines around a title", () => {
+  assert.equal(parseTitleResponse("  New title\n", "Old"), "New title");
+  assert.equal(parseTitleResponse("\nNew title\r\n", "Old"), "New title");
+});

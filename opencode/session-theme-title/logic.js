@@ -15,9 +15,10 @@ export function recentUserMessages(messages, limit = 8, maxLength = 1200) {
 }
 
 export function parseTitleResponse(response, currentTitle) {
-  if (typeof response !== "string" || /[\r\n]/.test(response)) return null;
+  if (typeof response !== "string") return null;
 
   let title = response.trim();
+  if (/[\r\n]/.test(title)) return null;
   if ((title.startsWith('"') && title.endsWith('"')) ||
       (title.startsWith("'") && title.endsWith("'")) ||
       (title.startsWith("`") && title.endsWith("`"))) {
