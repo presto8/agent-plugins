@@ -32,6 +32,9 @@ test("clips oversized user messages", () => {
 
 test("ignores KEEP and empty title responses", () => {
   assert.equal(parseTitleResponse("KEEP", "Current title"), null);
+  assert.equal(parseTitleResponse('"KEEP"', "Current title"), null);
+  assert.equal(parseTitleResponse("'UNCHANGED'", "Current title"), null);
+  assert.equal(parseTitleResponse("`NO CHANGE`", "Current title"), null);
   assert.equal(parseTitleResponse("  ", "Current title"), null);
 });
 
