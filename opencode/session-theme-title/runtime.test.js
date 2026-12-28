@@ -43,6 +43,7 @@ function makeHarness(generateText = async () => ({ text: "Refactor session title
   };
   const updates = [];
   const generations = [];
+  const titleHooks = [];
   const ctx = {
     event: {
       subscribe: ({ signal }) => {
@@ -61,6 +62,16 @@ function makeHarness(generateText = async () => ({ text: "Refactor session title
         updates.push(title);
         events.push({ type: "session.renamed", data: { sessionID: session.id, title } });
       },
+      hook: async (name, callback) => {
+        assert.equal(name, "title");
+        titleHooks.push(callback);
+        return {
+          dispose: async () => {
+            const index = titleHooks.indexOf(callback);
+            if (index >= 0) titleHooks.splice(index, 1);
+          },
+        };
+      },
     },
     experimental: {
       generate: {
@@ -72,18 +83,23 @@ function makeHarness(generateText = async () => ({ text: "Refactor session title
     },
     model: { default: async () => ({ providerID: "test", id: "test-model" }) },
   };
-  return { ctx, events, generations, updates };
+  return { ctx, events, generations, updates, titleHooks };
 }
 
-function pushNewRootSession(events) {
+function emitBuiltinTitle(events, titleHooks, title = "Initial generated title") {
+  for (const hook of titleHooks) hook({ sessionID: "ses_test" });
+  events.push({
+    type: "session.renamed",
+    data: { sessionID: "ses_test", title },
+  });
+}
+
+function pushNewRootSession(events, titleHooks) {
   events.push({
     type: "session.created",
     data: { sessionID: "ses_test", title: "New session" },
   });
-  events.push({
-    type: "session.renamed",
-    data: { sessionID: "ses_test", title: "Initial generated title" },
-  });
+  emitBuiltinTitle(events, titleHooks);
 }
 
 function pushSuccessfulTurns(events, count) {
@@ -101,9 +117,9 @@ async function waitFor(predicate) {
 }
 
 test("checks the theme every third turn and renames without adding chat messages", async () => {
-  const { ctx, events, generations, updates } = makeHarness();
-  const cleanup = startSessionTitlePlugin(ctx, { warn() {} });
-  pushNewRootSession(events);
+  const { ctx, events, generations, updates, titleHooks } = makeHarness();
+  const cleanup = await startSessionTitlePlugin(ctx, { warn() {} });
+  pushNewRootSession(events, titleHooks);
   pushSuccessfulTurns(events, 2);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(generations.length, 0);
@@ -118,9 +134,9 @@ test("checks the theme every third turn and renames without adding chat messages
 });
 
 test("respects a manual rename after the plugin's own title update", async () => {
-  const { ctx, events, generations, updates } = makeHarness();
-  const cleanup = startSessionTitlePlugin(ctx, { warn() {} });
-  pushNewRootSession(events);
+  const { ctx, events, generations, updates, titleHooks } = makeHarness();
+  const cleanup = await startSessionTitlePlugin(ctx, { warn() {} });
+  pushNewRootSession(events, titleHooks);
   pushSuccessfulTurns(events, 3);
   await waitFor(() => updates.length === 1);
 
@@ -139,11 +155,11 @@ test("respects a manual rename after the plugin's own title update", async () =>
 });
 
 test("keeps the existing title when background generation fails", async () => {
-  const { ctx, events, generations, updates } = makeHarness(async () => {
+  const { ctx, events, generations, updates, titleHooks } = makeHarness(async () => {
     throw new Error("provider unavailable");
   });
-  const cleanup = startSessionTitlePlugin(ctx, { warn() {} });
-  pushNewRootSession(events);
+  const cleanup = await startSessionTitlePlugin(ctx, { warn() {} });
+  pushNewRootSession(events, titleHooks);
   pushSuccessfulTurns(events, 3);
   await waitFor(() => generations.length === 1);
   await new Promise((resolve) => setImmediate(resolve));
@@ -152,15 +168,15 @@ test("keeps the existing title when background generation fails", async () => {
 });
 
 test("warns through console by default when background generation fails", async () => {
-  const { ctx, events } = makeHarness(async () => {
+  const { ctx, events, titleHooks } = makeHarness(async () => {
     throw new Error("provider unavailable");
   });
   const warnings = [];
   const originalWarn = console.warn;
   console.warn = (message) => warnings.push(message);
-  const cleanup = startSessionTitlePlugin(ctx);
+  const cleanup = await startSessionTitlePlugin(ctx);
   try {
-    pushNewRootSession(events);
+    pushNewRootSession(events, titleHooks);
     pushSuccessfulTurns(events, 3);
     await waitFor(() => warnings.length === 1);
     assert.match(warnings[0], /Session theme title check failed/);
@@ -172,17 +188,17 @@ test("warns through console by default when background generation fails", async 
 
 test("times out a hung generation and allows later checks", async () => {
   let calls = 0;
-  const { ctx, events, updates } = makeHarness(async () => {
+  const { ctx, events, updates, titleHooks } = makeHarness(async () => {
     calls += 1;
     if (calls === 1) return new Promise(() => {});
     return { text: "Refactor session title logic" };
   });
   const warnings = [];
-  const cleanup = startSessionTitlePlugin(ctx, {
+  const cleanup = await startSessionTitlePlugin(ctx, {
     warn: (message) => warnings.push(message),
     generationTimeoutMs: 20,
   });
-  pushNewRootSession(events);
+  pushNewRootSession(events, titleHooks);
   pushSuccessfulTurns(events, 3);
   await waitFor(() => warnings.length === 1 && calls === 1);
   assert.match(warnings[0], /Timed out after 20ms/);
@@ -196,16 +212,16 @@ test("times out a hung generation and allows later checks", async () => {
 
 test("aborts an in-flight generation during cleanup without warning", async () => {
   let calls = 0;
-  const { ctx, events } = makeHarness(async () => {
+  const { ctx, events, titleHooks } = makeHarness(async () => {
     calls += 1;
     return new Promise(() => {});
   });
   const warnings = [];
-  const cleanup = startSessionTitlePlugin(ctx, {
+  const cleanup = await startSessionTitlePlugin(ctx, {
     warn: (message) => warnings.push(message),
     generationTimeoutMs: 10_000,
   });
-  pushNewRootSession(events);
+  pushNewRootSession(events, titleHooks);
   pushSuccessfulTurns(events, 3);
   await waitFor(() => calls === 1);
   cleanup();
@@ -216,9 +232,55 @@ test("aborts an in-flight generation during cleanup without warning", async () =
 test("warns when the event stream ends unexpectedly", async () => {
   const { ctx, events } = makeHarness();
   const warnings = [];
-  const cleanup = startSessionTitlePlugin(ctx, { warn: (message) => warnings.push(message) });
+  const cleanup = await startSessionTitlePlugin(ctx, { warn: (message) => warnings.push(message) });
   events.close();
   await waitFor(() => warnings.length === 1);
   assert.match(warnings[0], /stopped unexpectedly/);
+  cleanup();
+});
+
+test("respects a manual rename before the built-in title", async () => {
+  const { ctx, events, generations, updates } = makeHarness();
+  const cleanup = await startSessionTitlePlugin(ctx, { warn() {} });
+  events.push({
+    type: "session.created",
+    data: { sessionID: "ses_test", title: "New session" },
+  });
+  events.push({
+    type: "session.renamed",
+    data: { sessionID: "ses_test", title: "My hand-written title" },
+  });
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => events.values.length === 0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(generations.length, 0);
+  assert.deepEqual(updates, []);
+  cleanup();
+});
+
+test("continues checking after a late built-in title rename", async () => {
+  const { ctx, events, generations, updates, titleHooks } = makeHarness();
+  const cleanup = await startSessionTitlePlugin(ctx, { warn() {} });
+  events.push({
+    type: "session.created",
+    data: { sessionID: "ses_test", title: "New session" },
+  });
+  ctx.session.get = async () => ({
+    id: "ses_test",
+    title: "New session",
+    model: { providerID: "test", id: "test-model" },
+  });
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => updates.length === 1);
+
+  emitBuiltinTitle(events, titleHooks, "Late built-in title");
+  ctx.session.get = async () => ({
+    id: "ses_test",
+    title: "Late built-in title",
+    model: { providerID: "test", id: "test-model" },
+  });
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => updates.length === 2);
+  assert.equal(generations.length, 2);
   cleanup();
 });
