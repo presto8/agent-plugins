@@ -29,7 +29,7 @@ function titlePrompt(title, messages) {
 export function startSessionTitlePlugin(ctx, options = {}) {
   const states = new Map();
   const controller = new AbortController();
-  const warn = typeof options.warn === "function" ? options.warn : () => {};
+  const warn = typeof options.warn === "function" ? options.warn : (message) => console.warn(message);
 
   async function checkTheme(sessionID, state) {
     if (state.checking || state.manual || controller.signal.aborted) return;
