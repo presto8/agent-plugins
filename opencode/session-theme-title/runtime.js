@@ -7,6 +7,36 @@ const EVENT_TYPES = [
   "session.renamed",
 ];
 
+const DEFAULT_GENERATION_TIMEOUT_MS = 30_000;
+
+function withTimeout(promise, timeoutMs, signal) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (callback) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      callback();
+    };
+    const timer = setTimeout(() => {
+      finish(() => reject(new Error(`Timed out after ${timeoutMs}ms`)));
+    }, timeoutMs);
+    const onAbort = () => {
+      finish(() => reject(new Error("Aborted")));
+    };
+    if (signal?.aborted) {
+      finish(() => reject(new Error("Aborted")));
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(promise).then(
+      (value) => finish(() => resolve(value)),
+      (error) => finish(() => reject(error)),
+    );
+  });
+}
+
 function valueOf(result) {
   return result?.data ?? result;
 }
@@ -30,6 +60,10 @@ export function startSessionTitlePlugin(ctx, options = {}) {
   const states = new Map();
   const controller = new AbortController();
   const warn = typeof options.warn === "function" ? options.warn : (message) => console.warn(message);
+  const generationTimeoutMs =
+    Number.isFinite(options.generationTimeoutMs) && options.generationTimeoutMs > 0
+      ? options.generationTimeoutMs
+      : DEFAULT_GENERATION_TIMEOUT_MS;
 
   async function checkTheme(sessionID, state) {
     if (state.checking || state.manual || controller.signal.aborted) return;
@@ -54,10 +88,14 @@ export function startSessionTitlePlugin(ctx, options = {}) {
       const selectedModel = modelRef(session.model) ?? modelRef(valueOf(await ctx.model.default()));
       if (!selectedModel) return;
 
-      const generated = valueOf(await ctx.experimental.generate.text({
-        model: selectedModel,
-        prompt: titlePrompt(state.title, messages),
-      }));
+      const generated = valueOf(await withTimeout(
+        ctx.experimental.generate.text({
+          model: selectedModel,
+          prompt: titlePrompt(state.title, messages),
+        }),
+        generationTimeoutMs,
+        controller.signal,
+      ));
       const title = parseTitleResponse(generated?.text, state.title);
       if (!title || state.manual || controller.signal.aborted) return;
 
@@ -72,10 +110,13 @@ export function startSessionTitlePlugin(ctx, options = {}) {
       await ctx.session.update({ sessionID, title });
       state.title = title;
       state.pendingTitle = undefined;
-    } catch {
+    } catch (error) {
       state.pendingTitle = undefined;
       // A failed auxiliary title request must never affect the conversation.
-      warn("Session theme title check failed; keeping the current title.");
+      if (!controller.signal.aborted) {
+        const detail = error instanceof Error && error.message ? ` (${error.message})` : "";
+        warn(`Session theme title check failed; keeping the current title.${detail}`);
+      }
     } finally {
       state.checking = false;
     }
