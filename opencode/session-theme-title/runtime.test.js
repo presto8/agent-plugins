@@ -150,3 +150,22 @@ test("keeps the existing title when background generation fails", async () => {
   assert.deepEqual(updates, []);
   cleanup();
 });
+
+test("warns through console by default when background generation fails", async () => {
+  const { ctx, events } = makeHarness(async () => {
+    throw new Error("provider unavailable");
+  });
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (message) => warnings.push(message);
+  const cleanup = startSessionTitlePlugin(ctx);
+  try {
+    pushNewRootSession(events);
+    pushSuccessfulTurns(events, 3);
+    await waitFor(() => warnings.length === 1);
+    assert.match(warnings[0], /Session theme title check failed/);
+  } finally {
+    cleanup();
+    console.warn = originalWarn;
+  }
+});
