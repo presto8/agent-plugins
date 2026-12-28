@@ -212,3 +212,13 @@ test("aborts an in-flight generation during cleanup without warning", async () =
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert.deepEqual(warnings, []);
 });
+
+test("warns when the event stream ends unexpectedly", async () => {
+  const { ctx, events } = makeHarness();
+  const warnings = [];
+  const cleanup = startSessionTitlePlugin(ctx, { warn: (message) => warnings.push(message) });
+  events.close();
+  await waitFor(() => warnings.length === 1);
+  assert.match(warnings[0], /stopped unexpectedly/);
+  cleanup();
+});

@@ -174,6 +174,7 @@ export function startSessionTitlePlugin(ctx, options = {}) {
           if (shouldCheckTitle(state.turns)) void checkTheme(sessionID, state);
         }
       }
+      if (!controller.signal.aborted) warn("Session theme title event listener stopped unexpectedly.");
     } catch {
       if (!controller.signal.aborted) warn("Session theme title event listener stopped unexpectedly.");
     }
