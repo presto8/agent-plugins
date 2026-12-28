@@ -37,6 +37,8 @@ function withTimeout(promise, timeoutMs, signal) {
   });
 }
 
+const BUILTIN_TITLE_RENAME_WINDOW_MS = 5 * 60_000;
+
 function valueOf(result) {
   return result?.data ?? result;
 }
@@ -56,7 +58,7 @@ function titlePrompt(title, messages) {
   ].join("\n");
 }
 
-export function startSessionTitlePlugin(ctx, options = {}) {
+export async function startSessionTitlePlugin(ctx, options = {}) {
   const states = new Map();
   const controller = new AbortController();
   const warn = typeof options.warn === "function" ? options.warn : (message) => console.warn(message);
@@ -64,6 +66,35 @@ export function startSessionTitlePlugin(ctx, options = {}) {
     Number.isFinite(options.generationTimeoutMs) && options.generationTimeoutMs > 0
       ? options.generationTimeoutMs
       : DEFAULT_GENERATION_TIMEOUT_MS;
+
+  const builtinTitlePending = new Map();
+
+  function markBuiltinTitlePending(sessionID) {
+    const now = Date.now();
+    for (const [id, timestamp] of builtinTitlePending) {
+      if (now - timestamp >= BUILTIN_TITLE_RENAME_WINDOW_MS) builtinTitlePending.delete(id);
+    }
+    builtinTitlePending.set(sessionID, now);
+  }
+
+  function builtinTitleIsPending(sessionID) {
+    const timestamp = builtinTitlePending.get(sessionID);
+    if (typeof timestamp !== "number") return false;
+    if (Date.now() - timestamp >= BUILTIN_TITLE_RENAME_WINDOW_MS) {
+      builtinTitlePending.delete(sessionID);
+      return false;
+    }
+    return true;
+  }
+
+  let titleHook;
+  try {
+    titleHook = await ctx.session.hook("title", (event) => {
+      markBuiltinTitlePending(event.sessionID);
+    });
+  } catch {
+    warn("Session theme title could not observe OpenCode title generation.");
+  }
 
   async function checkTheme(sessionID, state) {
     if (state.checking || state.manual || controller.signal.aborted) return;
@@ -77,6 +108,12 @@ export function startSessionTitlePlugin(ctx, options = {}) {
         return;
       }
       if (!state.initialTitleSeen) {
+        if (typeof state.title === "string" && session.title !== state.title && !builtinTitleIsPending(sessionID)) {
+          state.title = session.title;
+          state.initialTitleSeen = true;
+          state.manual = true;
+          return;
+        }
         state.title = session.title;
         state.initialTitleSeen = true;
       }
@@ -148,6 +185,7 @@ export function startSessionTitlePlugin(ctx, options = {}) {
 
         if (event.type === "session.deleted") {
           states.delete(sessionID);
+          builtinTitlePending.delete(sessionID);
           continue;
         }
 
@@ -158,12 +196,14 @@ export function startSessionTitlePlugin(ctx, options = {}) {
           if (state.pendingTitle === data.title) {
             state.title = data.title;
             state.pendingTitle = undefined;
-          } else if (!state.initialTitleSeen) {
-            // The first title after creation is OpenCode's built-in title.
+          } else if (builtinTitleIsPending(sessionID)) {
+            // OpenCode's own title generation is not a manual rename.
             state.title = data.title;
             state.initialTitleSeen = true;
+            builtinTitlePending.delete(sessionID);
           } else if (data.title !== state.title) {
             state.title = data.title;
+            state.initialTitleSeen = true;
             state.manual = true;
           }
           continue;
@@ -180,5 +220,8 @@ export function startSessionTitlePlugin(ctx, options = {}) {
     }
   })();
 
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    if (typeof titleHook?.dispose === "function") void titleHook.dispose();
+  };
 }
