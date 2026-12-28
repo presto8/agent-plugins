@@ -169,3 +169,46 @@ test("warns through console by default when background generation fails", async 
     console.warn = originalWarn;
   }
 });
+
+test("times out a hung generation and allows later checks", async () => {
+  let calls = 0;
+  const { ctx, events, updates } = makeHarness(async () => {
+    calls += 1;
+    if (calls === 1) return new Promise(() => {});
+    return { text: "Refactor session title logic" };
+  });
+  const warnings = [];
+  const cleanup = startSessionTitlePlugin(ctx, {
+    warn: (message) => warnings.push(message),
+    generationTimeoutMs: 20,
+  });
+  pushNewRootSession(events);
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => warnings.length === 1 && calls === 1);
+  assert.match(warnings[0], /Timed out after 20ms/);
+
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => updates.length === 1);
+  assert.equal(calls, 2);
+  assert.deepEqual(updates, ["Refactor session title logic"]);
+  cleanup();
+});
+
+test("aborts an in-flight generation during cleanup without warning", async () => {
+  let calls = 0;
+  const { ctx, events } = makeHarness(async () => {
+    calls += 1;
+    return new Promise(() => {});
+  });
+  const warnings = [];
+  const cleanup = startSessionTitlePlugin(ctx, {
+    warn: (message) => warnings.push(message),
+    generationTimeoutMs: 10_000,
+  });
+  pushNewRootSession(events);
+  pushSuccessfulTurns(events, 3);
+  await waitFor(() => calls === 1);
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(warnings, []);
+});
