@@ -18,12 +18,12 @@ export function parseTitleResponse(response, currentTitle) {
   if (typeof response !== "string" || /[\r\n]/.test(response)) return null;
 
   let title = response.trim();
-  if (/^(?:KEEP|UNCHANGED|NO CHANGE)$/i.test(title)) return null;
   if ((title.startsWith('"') && title.endsWith('"')) ||
       (title.startsWith("'") && title.endsWith("'")) ||
       (title.startsWith("`") && title.endsWith("`"))) {
     title = title.slice(1, -1).trim();
   }
+  if (/^(?:KEEP|UNCHANGED|NO CHANGE)$/i.test(title)) return null;
   title = title.replace(/\s+/g, " ");
   if (!title || title.toLowerCase() === String(currentTitle ?? "").trim().toLowerCase()) return null;
   return title.slice(0, 64).trim();
