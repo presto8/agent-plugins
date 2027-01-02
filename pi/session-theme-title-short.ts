@@ -56,17 +56,25 @@ function parseTitleResponse(response: string | undefined, currentTitle: string |
 	) {
 		title = title.slice(1, -1).trim();
 	}
-	title = title.replace(/\s+/g, " ");
-	if (!title || title.toLowerCase() === String(currentTitle ?? "").trim().toLowerCase()) return null;
-	const words = title.split(" ");
-	if (words.length > 3) title = words.slice(0, 3).join(" ");
-	return title.slice(0, 64).trim();
+	title = title
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	if (!title) return null;
+	const current = String(currentTitle ?? "")
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "");
+	if (title === current) return null;
+	const words = title.split("-").filter(Boolean);
+	if (words.length > 3) title = words.slice(0, 3).join("-");
+	return title.slice(0, 64).replace(/-+$/, "");
 }
 
 function titlePrompt(title: string | undefined, messages: string[]): string {
 	return [
 		"Update this Pi session title only if the conversation's main theme has materially changed.",
-		"Ignore brief tangents. Return exactly KEEP, or one concise title of at most 3 words (at most 64 characters). No punctuation at the end. Do not explain.",
+		"Ignore brief tangents. Return exactly KEEP, or one concise kebab-case title of at most 3 words (at most 64 characters): lowercase words separated by single hyphens, no punctuation. Do not explain.",
 		"If the current title has more than 3 words, always return a replacement of at most 3 words.",
 		`Current title: ${JSON.stringify(title ?? "")}`,
 		"Recent user messages (oldest first):",
